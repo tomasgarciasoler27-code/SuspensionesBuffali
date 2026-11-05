@@ -72,7 +72,11 @@ async function runTests() {
     const resManifest = await request(`${baseUrl}/site.webmanifest`);
     assert.strictEqual(resManifest.status, 200);
     assert(resManifest.body.name, 'site.webmanifest debe ser un JSON válido con nombre');
-    console.log('   ✅ robots.txt, sitemap.xml y site.webmanifest OK');
+
+    const resPanelManifest = await request(`${baseUrl}/panel.webmanifest`);
+    assert.strictEqual(resPanelManifest.status, 200);
+    assert.strictEqual(resPanelManifest.body.start_url, '/panel', 'panel.webmanifest debe iniciar en /panel');
+    console.log('   ✅ robots.txt, sitemap.xml, site.webmanifest y panel.webmanifest OK');
 
     // 5. Test de Usuario y Autenticación
     console.log('5. Verificando flujo de Login y Sesión...');
@@ -155,6 +159,45 @@ async function runTests() {
     assert(resCsv.rawBody.includes("''=SUM(1+1)") || resCsv.rawBody.includes("'=SUM(1+1)"), 'La fórmula =SUM debe estar prefijada con apóstrofe');
     assert(resCsv.rawBody.includes("'@calc"), 'El campo con @ debe estar prefijado con apóstrofe');
     console.log('   ✅ Sanitización de fórmulas en exportación CSV OK');
+
+    // 8. Test de Recordatorios de Cubiertas (8 meses)
+    console.log('8. Verificando recordatorio de cubiertas (8 meses)...');
+    const patGomas = 'GG888GG';
+    db.prepare('DELETE FROM vehiculos WHERE patente = ?').run(patGomas);
+    db.prepare('INSERT INTO vehiculos (patente, marca, modelo, cliente, telefono, codigo, token) VALUES (?,?,?,?,?,?,?)')
+      .run(patGomas, 'Toyota', 'Corolla', 'Cliente Gomas', '358999888', 'GOM01', 'tokengomas1234567');
+    const vG = db.prepare('SELECT id FROM vehiculos WHERE patente = ?').get(patGomas);
+
+    // Ingreso 1: cambio de gomas hace 9 meses (2026-02-01)
+    db.prepare(`INSERT INTO ingresos (vehiculo_id, fecha_entrada, fecha_salida, cambio_gomas, gomas_detalle)
+      VALUES (?, ?, ?, 1, '4 Michelin 195/65 R15')`).run(vG.id, '2026-02-01', '2026-02-01');
+
+    // Ingreso 2: alineación hace 2 meses (2026-09-01) SIN cambio de gomas
+    db.prepare(`INSERT INTO ingresos (vehiculo_id, fecha_entrada, fecha_salida, cambio_gomas)
+      VALUES (?, ?, ?, 0)`).run(vG.id, '2026-09-01', '2026-09-01');
+
+    const resRecs = await request(`${baseUrl}/api/recordatorios`, { headers: { 'Cookie': cookieVal } });
+    assert.strictEqual(resRecs.status, 200);
+    const itemG = resRecs.body.find(r => r.vehiculo.patente === patGomas);
+    assert(itemG, 'El vehículo debe aparecer en la lista de recordatorios');
+    assert.strictEqual(itemG.vencido, true, 'Debe figurar como vencido (pasaron 8 meses)');
+    assert.strictEqual(itemG.fecha_gomas, '2026-02-01', 'La fecha de referencia debe ser la del cambio de gomas y NO la de la alineación');
+    assert.strictEqual(itemG.avisado, false, 'No debe estar avisado inicialmente');
+
+    // Marcar como avisado
+    const resAviso = await request(`${baseUrl}/api/recordatorios/${vG.id}/marcar-avisado`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Cookie': cookieVal }
+    });
+    assert.strictEqual(resAviso.status, 200);
+
+    const resRecsPost = await request(`${baseUrl}/api/recordatorios`, { headers: { 'Cookie': cookieVal } });
+    const itemGPost = resRecsPost.body.find(r => r.vehiculo.patente === patGomas);
+    assert.strictEqual(itemGPost.avisado, true, 'Ahora debe figurar como avisado');
+
+    // Limpieza de datos
+    db.prepare('DELETE FROM vehiculos WHERE patente = ?').run(patGomas);
+    console.log('   ✅ Lógica de recordatorios de cubiertas a los 8 meses OK');
 
     // Limpieza de datos de test
     db.prepare('DELETE FROM vehiculos WHERE patente = ?').run(patMal);

@@ -11,7 +11,10 @@
 <link rel="stylesheet" href="/estilos.css?v=2">
 <link rel="icon" href="/icono.png">
 <link rel="apple-touch-icon" href="/icono.png">
-<link rel="manifest" href="/site.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Buffali Panel">
+<link rel="manifest" href="/panel.webmanifest">
 <meta name="theme-color" content="#111016">
 <style>
 .btn-trash { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border-radius: var(--r); border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); cursor: pointer; transition: all .15s ease; flex-shrink: 0; }
@@ -123,6 +126,7 @@ dialog h2 { font-size: 26px; }
       <a class="nav-tab" href="#en-taller" data-tab="en-taller">En el taller ahora <span class="tab-badge" id="badge-en-taller">0</span></a>
       <a class="nav-tab" href="#listos" data-tab="listos">Listos para retirar <span class="tab-badge" id="badge-listos">0</span></a>
       <a class="nav-tab" href="#historial" data-tab="historial">Historial de vehículos <span class="tab-badge" id="badge-historial">0</span></a>
+      <a class="nav-tab" href="#recordatorios" data-tab="recordatorios">Recordatorios <span class="tab-badge" id="badge-recordatorios">0</span></a>
     </nav>
     <div class="menu">
       <button class="btn small" id="btnSalir" type="button">Salir</button>
@@ -168,9 +172,11 @@ function actualizarBadges(d) {
   const enTaller = d.enTaller ? d.enTaller.filter(i => i.estado === 'en_taller').length : 0;
   const listos = d.enTaller ? d.enTaller.filter(i => i.estado === 'listo').length : 0;
   const entregados = d.cantEntregados ?? 0;
+  const recordatorios = d.cantRecordatorios ?? 0;
   const bTaller = $('#badge-en-taller'); if (bTaller) bTaller.textContent = enTaller;
   const bListos = $('#badge-listos'); if (bListos) bListos.textContent = listos;
   const bHistorial = $('#badge-historial'); if (bHistorial) bHistorial.textContent = entregados;
+  const bRecordatorios = $('#badge-recordatorios'); if (bRecordatorios) bRecordatorios.textContent = recordatorios;
 }
 function marcarTabActiva(tab) {
   document.querySelectorAll('.nav-tab').forEach(el => {
@@ -192,6 +198,7 @@ function route() {
   if ((m = h.match(/^v\/(\d+)$/))) { marcarTabActiva(null); return verVehiculo(+m[1]); }
   if (h === 'listos') { marcarTabActiva('listos'); return verSeccion('listos'); }
   if (h === 'historial' || h === 'entregados') { marcarTabActiva('historial'); return verSeccion('historial'); }
+  if (h === 'recordatorios') { marcarTabActiva('recordatorios'); return verSeccion('recordatorios'); }
   marcarTabActiva('en-taller');
   return verSeccion('en-taller');
 }
@@ -318,6 +325,136 @@ async function verSeccion(seccion) {
       $('#contHist').innerHTML = renderItems(filtrados);
       enlazarAccionesHistorial(filtrados);
     });
+  } else if (seccion === 'recordatorios') {
+    let recs = [];
+    try {
+      recs = await api('/api/recordatorios');
+    } catch (err) {
+      if (!onAuthError(err)) V.innerHTML = `<div class="msg err">${esc(err.message)}</div>`;
+      return;
+    }
+
+    const vencidosPendientes = recs.filter(r => r.vencido && !r.avisado);
+    const vencidosAvisados = recs.filter(r => r.vencido && r.avisado);
+    const proximos = recs.filter(r => !r.vencido);
+
+    const filaRec = r => {
+      const v = r.vehiculo;
+      const wa = v.telefono ? waLink(v.telefono, mensajeRecordatorioGomas(r)) : '';
+      const diasRestantes = Math.max(0, dias(hoy, r.fecha_vence));
+      let pillHtml = '';
+      if (r.vencido) {
+        pillHtml = r.avisado
+          ? `<span class="pill avisado">Avisado el ${fecha(r.ultimo_aviso_gomas)}</span>`
+          : `<span class="pill vencido">¡8 meses cumplidos!</span>`;
+      } else {
+        pillHtml = `<span class="pill pendiente">Faltan ${diasRestantes} días</span>`;
+      }
+
+      return `<div class="item">
+        <a href="#v/${v.id}" aria-label="Abrir ${esc(v.patente)}">${chapa(v.patente, 'sm')}</a>
+        <a class="who" href="#v/${v.id}" style="text-decoration:none;color:inherit">
+          <b>${esc([v.marca, v.modelo].filter(Boolean).join(' ') || 'Sin modelo')}</b>
+          <span>${esc(v.cliente || 'Sin cliente')}${v.telefono ? ' · <span class="num">' + esc(v.telefono) + '</span>' : ''}</span>
+        </a>
+        <div class="when">
+          <b>Cambio de cubiertas: ${fecha(r.fecha_gomas)}</b> (hace ${r.meses_transcurridos} ${r.meses_transcurridos === 1 ? 'mes' : 'meses'})
+          ${r.gomas_detalle ? `<br><span class="muted">${esc(r.gomas_detalle)}</span>` : ''}
+          ${r.vencido ? '' : `<br><small class="muted">Cumple 8 meses el ${fecha(r.fecha_vence)}</small>`}
+        </div>
+        <div class="act">
+          ${pillHtml}
+          ${wa ? `<a class="btn small primary wa-rec-btn" href="${wa}" target="_blank" rel="noopener" data-vid="${v.id}">Avisar por WhatsApp</a>` : ''}
+          <button class="btn small btn-toggle-aviso" type="button" data-vid="${v.id}" data-estado="${r.avisado ? '1' : '0'}">
+            ${r.avisado ? 'Desmarcar' : 'Marcar avisado'}
+          </button>
+        </div>
+      </div>`;
+    };
+
+    V.innerHTML = `
+      <section>
+        <div class="sec-h">
+          <div><div class="eyebrow">${fecha(hoy, true)}</div><h2>Recordatorios de cubiertas (8 meses)</h2></div>
+          <div class="stats">
+            <div><b>${vencidosPendientes.length}</b>pendientes de aviso</div>
+            <div><b>${recs.length}</b>con cambio de gomas</div>
+          </div>
+        </div>
+
+        <div style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn small filter-rec ${vencidosPendientes.length ? 'primary active' : ''}" data-filter="pendientes" type="button">Pendientes (${vencidosPendientes.length})</button>
+          <button class="btn small filter-rec" data-filter="avisados" type="button">Ya avisados (${vencidosAvisados.length})</button>
+          <button class="btn small filter-rec" data-filter="proximos" type="button">Próximos a vencer (${proximos.length})</button>
+          <button class="btn small filter-rec ${!vencidosPendientes.length ? 'primary active' : ''}" data-filter="todos" type="button">Todos (${recs.length})</button>
+        </div>
+
+        <div class="card list" id="recList"></div>
+      </section>`;
+
+    const listEl = $('#recList');
+    const renderFiltro = f => {
+      let list = [];
+      if (f === 'pendientes') list = vencidosPendientes;
+      else if (f === 'avisados') list = vencidosAvisados;
+      else if (f === 'proximos') list = proximos;
+      else list = recs;
+
+      if (!list.length) {
+        let msgVacio = 'No hay recordatorios en este filtro.';
+        if (f === 'pendientes') {
+          msgVacio = vencidosAvisados.length
+            ? '¡Excelente! No tenés avisos pendientes (todos los que cumplieron 8 meses ya fueron avisados).'
+            : 'No hay vehículos con 8 meses cumplidos pendientes de aviso por ahora.';
+        } else if (f === 'avisados') {
+          msgVacio = 'Todavía no marcaste ningún cliente como avisado.';
+        } else if (f === 'proximos') {
+          msgVacio = 'No hay vehículos con cambios de cubiertas recientes pendientes de cumplir 8 meses.';
+        } else if (f === 'todos') {
+          msgVacio = 'No hay vehículos con registros de cambio de gomas todavía.';
+        }
+        listEl.innerHTML = `<div class="empty">${msgVacio}</div>`;
+      } else {
+        listEl.innerHTML = list.map(filaRec).join('');
+      }
+      conectarBotonesRec();
+    };
+
+    const conectarBotonesRec = () => {
+      listEl.querySelectorAll('.wa-rec-btn').forEach(btn => {
+        btn.onclick = async () => {
+          const vid = btn.dataset.vid;
+          try {
+            await api(`/api/recordatorios/${vid}/marcar-avisado`, { method: 'POST' });
+            actualizarBadgesRemoto();
+            setTimeout(() => verSeccion('recordatorios'), 800);
+          } catch {}
+        };
+      });
+      listEl.querySelectorAll('.btn-toggle-aviso').forEach(btn => {
+        btn.onclick = async () => {
+          const vid = btn.dataset.vid;
+          const esAvisado = btn.dataset.estado === '1';
+          try {
+            await api(`/api/recordatorios/${vid}/${esAvisado ? 'desmarcar-avisado' : 'marcar-avisado'}`, { method: 'POST' });
+            actualizarBadgesRemoto();
+            verSeccion('recordatorios');
+          } catch (e) {
+            alertBox(e.message);
+          }
+        };
+      });
+    };
+
+    document.querySelectorAll('.filter-rec').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll('.filter-rec').forEach(b => b.classList.remove('active', 'primary'));
+        btn.classList.add('active', 'primary');
+        renderFiltro(btn.dataset.filter);
+      };
+    });
+
+    renderFiltro(vencidosPendientes.length ? 'pendientes' : 'todos');
   } else {
     V.innerHTML = `
       <section>
@@ -472,6 +609,13 @@ async function verVehiculo(id) {
   if (S.abrirIngresoPara === v.id) { S.abrirIngresoPara = null; abrirIngreso(null); }
 }
 function nombrePila(c) { return (c || '').split(' ')[0] || ''; }
+function linkVehiculo(v) {
+  if (!v) return '';
+  const base = (S.cfg?.baseUrl && !S.cfg.baseUrl.includes('localhost')) ? S.cfg.baseUrl : window.location.origin;
+  if (S.cfg?.requerirCodigo && v.token) return `${base}/a/${v.token}`;
+  if (v.patente) return `${base}/?p=${encodeURIComponent(v.patente)}`;
+  return v.link || '';
+}
 function mensajeListoWhatsApp(i) {
   const v = i.vehiculo;
   const nombre = nombrePila(v.cliente);
@@ -495,7 +639,28 @@ function mensajeListoWhatsApp(i) {
     ? `\n\n💵 *Total:* ${pesos(i.importe)}`
     : '';
 
-  return `Hola ${nombre}, te escribimos de *${taller}*: tu *${auto}* (${v.patente}) ya está listo para retirar.${bloqueTrabajos}${precio}${horario}${dir}`;
+  const link = linkVehiculo(v);
+  const bloqueLink = link
+    ? `\n\n🔎 *Consultá el detalle y ficha de tu vehículo acá:*\n${link}`
+    : '';
+
+  return `Hola ${nombre}, te escribimos de *${taller}*: tu *${auto}* (${v.patente}) ya está listo para retirar.${bloqueTrabajos}${precio}${bloqueLink}${horario}${dir}`;
+}
+function mensajeRecordatorioGomas(r) {
+  const v = r.vehiculo;
+  const nombre = nombrePila(v.cliente);
+  const auto = [v.marca, v.modelo].filter(Boolean).join(' ') || 'vehículo';
+  const taller = S.cfg?.taller?.nombre || 'Suspensión Buffali';
+  const horario = S.cfg?.taller?.horario ? `\n🕒 Horario de atención: ${S.cfg.taller.horario}.` : '';
+  const dir = S.cfg?.taller?.direccion ? `\n📍 Dirección: ${S.cfg.taller.direccion}${S.cfg.taller.ciudad ? ', ' + S.cfg.taller.ciudad : ''}.` : '';
+  const link = linkVehiculo(v);
+  const detalleGomas = r.gomas_detalle ? ` (${r.gomas_detalle})` : '';
+
+  const bloqueLink = link
+    ? `\n\n🔎 *Consultá la ficha de tu vehículo acá:*\n${link}`
+    : '';
+
+  return `Hola ${nombre}, te escribimos de *${taller}*: te recordamos que ya pasaron 8 meses desde el último cambio de cubiertas de tu *${auto}* (${v.patente})${detalleGomas}. Te recomendamos pasar por el taller para realizar la revisión y recambio oportuno para asegurar un óptimo rendimiento y seguridad en el rodaje.\n\n¡Avisanos por acá si querés coordinar un turno!${bloqueLink}${horario}${dir}`;
 }
 function ingresoHTML(i, puedeEditar = true) {
   const n = i.fecha_salida ? dias(i.fecha_entrada, i.fecha_salida) : null;

@@ -76,6 +76,9 @@ h1, h2, h3 { font-family: var(--f-display); font-weight: 700; line-height: 1.05;
 .pill.en_taller { background: var(--taller-soft); color: var(--taller); }
 .pill.listo { background: var(--listo-soft); color: var(--listo); }
 .pill.entregado { background: var(--surface-2); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
+.pill.vencido { background: #fee2e2; color: #b91c1c; }
+.pill.avisado { background: #e0f2fe; color: #0369a1; }
+.pill.pendiente { background: #fef3c7; color: #b45309; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { font-size: 13px; padding: 3px 9px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }

@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS vehiculos (
   telefono TEXT NOT NULL DEFAULT '',
   codigo TEXT NOT NULL,
   token TEXT NOT NULL UNIQUE,
+  ultimo_aviso_gomas TEXT,
   creado TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS ingresos (
@@ -112,6 +113,7 @@ CREATE TABLE IF NOT EXISTS ingresos (
 CREATE INDEX IF NOT EXISTS idx_ingresos_vehiculo ON ingresos(vehiculo_id, fecha_entrada);
 CREATE INDEX IF NOT EXISTS idx_ingresos_estado ON ingresos(estado);
 `);
+try { db.exec('ALTER TABLE vehiculos ADD COLUMN ultimo_aviso_gomas TEXT;'); } catch {}
 
 // ---------- utilidades ----------
 const ESTADOS = ['en_taller', 'listo', 'entregado'];
@@ -337,11 +339,87 @@ async function api(req, res, url) {
 
   // resumen del taller
   if (p === '/api/resumen' && m === 'GET') {
-    const enTaller = db.prepare(`SELECT i.*, v.patente, v.marca, v.modelo, v.cliente, v.telefono, v.id AS vid FROM ingresos i JOIN vehiculos v ON v.id = i.vehiculo_id WHERE i.estado IN ('en_taller','listo') ORDER BY i.estado DESC, i.fecha_entrada ASC`).all()
-      .map(r => ({ ...filaIngreso(r, false), vehiculo: { id: r.vid, patente: r.patente, marca: r.marca, modelo: r.modelo, cliente: r.cliente, telefono: r.telefono } }));
+    const enTaller = db.prepare(`SELECT i.*, v.patente, v.marca, v.modelo, v.cliente, v.telefono, v.token, v.id AS vid FROM ingresos i JOIN vehiculos v ON v.id = i.vehiculo_id WHERE i.estado IN ('en_taller','listo') ORDER BY i.estado DESC, i.fecha_entrada ASC`).all()
+      .map(r => ({ ...filaIngreso(r, false), vehiculo: { id: r.vid, patente: r.patente, marca: r.marca, modelo: r.modelo, cliente: r.cliente, telefono: r.telefono, token: r.token } }));
     const cantEntregados = db.prepare(`SELECT COUNT(*) AS n FROM vehiculos v WHERE COALESCE((SELECT estado FROM ingresos WHERE vehiculo_id = v.id ORDER BY fecha_entrada DESC, id DESC LIMIT 1), 'entregado') = 'entregado'`).get().n;
     const totales = db.prepare('SELECT (SELECT COUNT(*) FROM vehiculos) AS vehiculos, (SELECT COUNT(*) FROM ingresos) AS ingresos').get();
-    return send(res, 200, { enTaller, totales, cantEntregados });
+    const cantRecordatorios = db.prepare(`
+      SELECT COUNT(*) AS n FROM vehiculos v
+      JOIN ingresos i ON i.id = (
+        SELECT id FROM ingresos 
+        WHERE vehiculo_id = v.id AND cambio_gomas = 1 
+        ORDER BY COALESCE(fecha_salida, fecha_entrada) DESC, id DESC 
+        LIMIT 1
+      )
+      WHERE COALESCE(i.fecha_salida, i.fecha_entrada) <= date('now', 'localtime', '-8 months')
+        AND (v.ultimo_aviso_gomas IS NULL OR v.ultimo_aviso_gomas < COALESCE(i.fecha_salida, i.fecha_entrada))
+    `).get().n;
+    return send(res, 200, { enTaller, totales, cantEntregados, cantRecordatorios });
+  }
+
+  // recordatorios de cubiertas (8 meses desde el último cambio de gomas)
+  if (p === '/api/recordatorios' && m === 'GET') {
+    const rows = db.prepare(`
+      SELECT 
+        v.id AS vid, v.patente, v.marca, v.modelo, v.anio, v.color, v.cliente, v.telefono, v.token, v.ultimo_aviso_gomas,
+        i.id AS ingreso_id,
+        COALESCE(i.fecha_salida, i.fecha_entrada) AS fecha_gomas,
+        i.km AS km_gomas,
+        i.gomas_detalle,
+        date(COALESCE(i.fecha_salida, i.fecha_entrada), '+8 months') AS fecha_vence,
+        CAST(ROUND(julianday('now', 'localtime') - julianday(COALESCE(i.fecha_salida, i.fecha_entrada))) AS INTEGER) AS dias_transcurridos,
+        CASE WHEN COALESCE(i.fecha_salida, i.fecha_entrada) <= date('now', 'localtime', '-8 months') THEN 1 ELSE 0 END AS vencido
+      FROM vehiculos v
+      JOIN ingresos i ON i.id = (
+        SELECT id FROM ingresos 
+        WHERE vehiculo_id = v.id AND cambio_gomas = 1 
+        ORDER BY COALESCE(fecha_salida, fecha_entrada) DESC, id DESC 
+        LIMIT 1
+      )
+      ORDER BY vencido DESC, fecha_gomas ASC
+    `).all();
+
+    const recordatorios = rows.map(r => ({
+      ingreso_id: r.ingreso_id,
+      fecha_gomas: r.fecha_gomas,
+      km_gomas: r.km_gomas,
+      gomas_detalle: r.gomas_detalle,
+      fecha_vence: r.fecha_vence,
+      dias_transcurridos: r.dias_transcurridos,
+      meses_transcurridos: Math.max(0, Math.floor(r.dias_transcurridos / 30.4375)),
+      vencido: !!r.vencido,
+      avisado: !!(r.ultimo_aviso_gomas && r.ultimo_aviso_gomas >= r.fecha_gomas),
+      ultimo_aviso_gomas: r.ultimo_aviso_gomas,
+      vehiculo: {
+        id: r.vid,
+        patente: r.patente,
+        marca: r.marca,
+        modelo: r.modelo,
+        anio: r.anio,
+        color: r.color,
+        cliente: r.cliente,
+        telefono: r.telefono,
+        token: r.token,
+        link: CONFIG.requerirCodigo ? `${BASE_URL}/a/${r.token}` : `${BASE_URL}/?p=${r.patente}`
+      }
+    }));
+
+    return send(res, 200, recordatorios);
+  }
+
+  let mtRec = p.match(/^\/api\/recordatorios\/(\d+)\/marcar-avisado$/);
+  if (mtRec && m === 'POST') {
+    const vid = Number(mtRec[1]);
+    const hoy = new Date().toISOString().slice(0, 10);
+    db.prepare('UPDATE vehiculos SET ultimo_aviso_gomas = ? WHERE id = ?').run(hoy, vid);
+    return send(res, 200, { ok: true, ultimo_aviso_gomas: hoy });
+  }
+
+  mtRec = p.match(/^\/api\/recordatorios\/(\d+)\/desmarcar-avisado$/);
+  if (mtRec && m === 'POST') {
+    const vid = Number(mtRec[1]);
+    db.prepare('UPDATE vehiculos SET ultimo_aviso_gomas = NULL WHERE id = ?').run(vid);
+    return send(res, 200, { ok: true });
   }
 
   // búsqueda y listado de vehículos
